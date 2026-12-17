@@ -1,0 +1,5 @@
+secrets.yml
+.vault-pass
+hosts.txt
+deploy.ps1
+*.log

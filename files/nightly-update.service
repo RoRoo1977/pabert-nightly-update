@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly Docker and OS updates (reboot only if needed)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nightly-update.sh
+TimeoutStartSec=2h
