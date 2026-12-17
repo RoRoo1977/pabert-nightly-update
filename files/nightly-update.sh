@@ -2,10 +2,11 @@
 # Nightly update: 1) docker containers  2) OS (apt or dnf)  3) reboot (only if needed)
 # Writes a log per run with old and new versions to /var/log/nightly-update/
 set -uo pipefail
-VERSION="v20261217.1"
+VERSION="v20261217.2"
 source /etc/nightly-update.env   # PUSHOVER_TOKEN, PUSHOVER_USER, DOCKCHECK, DC_USER
 # Optional in the env file: NIGHTLY_NO_SELFUPDATE=1 (never update this script by itself),
-# NIGHTLY_UPDATE_URL=<raw url> (take the script from a fork or a pinned tag instead of main).
+# NIGHTLY_UPDATE_URL=<raw url> (take the script from a fork or a pinned tag instead of main),
+# NIGHTLY_NO_FETCH_DEPS=1 (never download dockcheck or regctl when they are missing).
 UPDATE_URL="${NIGHTLY_UPDATE_URL:-https://raw.githubusercontent.com/RoRoo1977/pabert-nightly-update/main/files/nightly-update.sh}"
 # Always use the system daemon: DC_USER may have a docker context for a (rootless) daemon (docker01)
 export DOCKER_HOST=unix:///var/run/docker.sock
@@ -51,6 +52,32 @@ self_update() {
   log "Self-update: $VERSION -> $rv, restarting"
   rm -rf "$TMP"
   NIGHTLY_UPDATED=1 NIGHTLY_UPDATED_FROM="$VERSION" exec "$self"
+}
+
+# Download dockcheck and regctl when they are missing (opt out: NIGHTLY_NO_FETCH_DEPS=1).
+# dockcheck is installed owned by DC_USER because the run passes -u (dockcheck updates itself).
+fetch_deps() {
+  [ "${NIGHTLY_NO_FETCH_DEPS:-0}" = "1" ] && return 0
+  command -v docker >/dev/null || return 0
+  local arch dir
+  case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) arch="" ;; esac
+  if ! command -v regctl >/dev/null && [ -n "$arch" ]; then
+    if curl -fsSL --max-time 120 -o "$TMP/regctl" "${NIGHTLY_REGCTL_URL:-https://github.com/regclient/regclient/releases/latest/download/regctl-linux-$arch}" \
+       && [ -s "$TMP/regctl" ] && install -m 755 "$TMP/regctl" /usr/local/bin/regctl; then
+      log "regctl was missing, installed /usr/local/bin/regctl"
+    else log "regctl is missing and could not be downloaded"; fi
+  fi
+  if [ ! -x "$DOCKCHECK" ]; then
+    dir=$(dirname "$DOCKCHECK")
+    if [ ! -d "$dir" ]; then
+      if [ "$(id -u "$DC_USER" 2>/dev/null)" = "0" ]; then mkdir -p "$dir"; else runuser -u "$DC_USER" -- mkdir -p "$dir" 2>/dev/null || mkdir -p "$dir"; fi
+    fi
+    if curl -fsSL --max-time 60 -o "$TMP/dockcheck.sh" "${NIGHTLY_DOCKCHECK_URL:-https://raw.githubusercontent.com/mag37/dockcheck/main/dockcheck.sh}" \
+       && head -n1 "$TMP/dockcheck.sh" | grep -q '^#!' && bash -n "$TMP/dockcheck.sh" 2>/dev/null \
+       && install -m 755 -o "$DC_USER" "$TMP/dockcheck.sh" "$DOCKCHECK"; then
+      log "dockcheck was missing, installed $DOCKCHECK"
+    else log "dockcheck is missing at $DOCKCHECK and could not be downloaded"; fi
+  fi
 }
 
 push() { # title, message, priority (default -1 = silent notification)
@@ -100,6 +127,7 @@ DFAIL=0; OFAIL=0
 
 # 1) Docker containers
 log ""; log "== 1. Docker containers (dockcheck) =="
+fetch_deps
 snap_docker >"$TMP/d.before"
 if [ -x "$DOCKCHECK" ]; then
   runuser -u "$DC_USER" -- "$DOCKCHECK" -a -p -I -u >"$TMP/dockcheck.out" 2>&1 || DFAIL=1
