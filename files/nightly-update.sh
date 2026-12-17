@@ -2,7 +2,11 @@
 # Nightly update: 1) docker containers  2) OS (apt or dnf)  3) reboot (only if needed)
 # Writes a log per run with old and new versions to /var/log/nightly-update/
 set -uo pipefail
+VERSION="v20261217.1"
 source /etc/nightly-update.env   # PUSHOVER_TOKEN, PUSHOVER_USER, DOCKCHECK, DC_USER
+# Optional in the env file: NIGHTLY_NO_SELFUPDATE=1 (never update this script by itself),
+# NIGHTLY_UPDATE_URL=<raw url> (take the script from a fork or a pinned tag instead of main).
+UPDATE_URL="${NIGHTLY_UPDATE_URL:-https://raw.githubusercontent.com/RoRoo1977/pabert-nightly-update/main/files/nightly-update.sh}"
 # Always use the system daemon: DC_USER may have a docker context for a (rootless) daemon (docker01)
 export DOCKER_HOST=unix:///var/run/docker.sock
 
@@ -17,6 +21,37 @@ RUNLOG="$LOGDIR/$(date +%F_%H%M).log"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 strip() { sed -r 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r//g'; }
 log() { printf '%s\n' "$*" | tee -a "$RUNLOG"; }
+
+# ver_newer REMOTE LOCAL -> 0 when REMOTE is strictly newer. Format: vYYYYMMDD.N
+ver_newer() {
+  local r="${1#v}" l="${2#v}" rd ld rn ln
+  rd="${r%%.*}"; rn="${r#*.}"; ld="${l%%.*}"; ln="${l#*.}"
+  case "$rd$rn$ld$ln" in *[!0-9]*|"") return 1 ;; esac
+  [ "$rd" -gt "$ld" ] && return 0
+  [ "$rd" -eq "$ld" ] && [ "$rn" -gt "$ln" ] && return 0
+  return 1
+}
+
+# Self update: fetch the script from UPDATE_URL, and when it is newer (and passes a syntax check)
+# replace this file and start over. Never blocks the run: any problem means "continue as is".
+# The previous version is kept as <script>.prev.
+self_update() {
+  [ "${NIGHTLY_NO_SELFUPDATE:-0}" = "1" ] && return 0
+  [ "${NIGHTLY_UPDATED:-0}" = "1" ] && return 0          # just restarted after an update
+  local self new rv
+  self=$(readlink -f "$0") || return 0
+  new="$TMP/self-update.sh"
+  curl -fsS --max-time 30 -o "$new" "$UPDATE_URL" 2>/dev/null || { log "Self-update: update server not reachable, continuing with $VERSION"; return 0; }
+  rv=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$new" | head -n1)
+  [ -n "$rv" ] || { log "Self-update: no VERSION in the downloaded file, ignored"; return 0; }
+  ver_newer "$rv" "$VERSION" || return 0
+  head -n1 "$new" | grep -q '^#!/usr/bin/env bash' && bash -n "$new" 2>/dev/null || { log "Self-update: downloaded $rv failed the syntax check, ignored"; return 0; }
+  cp -p "$self" "$self.prev" 2>/dev/null
+  install -m 750 "$new" "$self.new" && mv -f "$self.new" "$self" || { log "Self-update: could not replace $self, continuing with $VERSION"; rm -f "$self.new"; return 0; }
+  log "Self-update: $VERSION -> $rv, restarting"
+  rm -rf "$TMP"
+  NIGHTLY_UPDATED=1 NIGHTLY_UPDATED_FROM="$VERSION" exec "$self"
+}
 
 push() { # title, message, priority (default -1 = silent notification)
   curl -fsS --max-time 20 \
@@ -59,7 +94,8 @@ diff_pkgs() {
     END{ for(p in o) printf "REMOVED %s %s\n",p,o[p] }' "$1" "$2" | sort
 }
 
-log "nightly-update $HOST  $(date '+%F %T')"
+self_update
+log "nightly-update $VERSION $HOST  $(date '+%F %T')${NIGHTLY_UPDATED_FROM:+  (script updated from $NIGHTLY_UPDATED_FROM)}"
 DFAIL=0; OFAIL=0
 
 # 1) Docker containers
@@ -134,7 +170,8 @@ UPD=$(awk '/^UPDATE/{print $2}' "$TMP/d.diff" | paste -sd, -)
 MSG="Containers: $([ $DFAIL -eq 0 ] && echo OK || echo FAILED), $NC updated${UPD:+ ($UPD)}
 OS: $([ $OFAIL -eq 0 ] && echo OK || echo FAILED), $NP packages updated
 $([ $NEED -eq 1 ] && echo "Reboot in 1 min (${WHY# })" || echo "No reboot needed")
-Log: $RUNLOG"
+${NIGHTLY_UPDATED_FROM:+Script updated: $NIGHTLY_UPDATED_FROM -> $VERSION
+}Log: $RUNLOG"
 if [ $DFAIL -ne 0 ] || [ $OFAIL -ne 0 ]; then
   push "❌ $HOST update failed" "$MSG
 $([ $DFAIL -ne 0 ] && strip <"$TMP/dockcheck.out" | tail -n 6)

@@ -15,5 +15,7 @@ Manual install: `sudo bash install.sh [path-to-dockcheck.sh]`, then fill in `/et
 (chmod 600): `PUSHOVER_TOKEN`, `PUSHOVER_USER`, `DOCKCHECK`, `DC_USER` (the user dockcheck runs as).
 Keys never belong in this repository. The timer is only enabled when a Pushover token is present.
 
+Self update: at the start of every run the script compares its `VERSION` with the one on GitHub and, when newer and syntactically valid, replaces itself (previous one kept as `nightly-update.sh.prev`) and restarts. A failed check never blocks the run. Switch it off with `NIGHTLY_NO_SELFUPDATE=1` in `/etc/nightly-update.env`, or point it at a fork or a pinned tag with `NIGHTLY_UPDATE_URL=<raw url>`. The service and timer files are not updated this way; re-run the installer for those.
+
 Logs per run, with old and new container digests and package versions (for rollback), are in
 `/var/log/nightly-update/` (root only, kept 90 days).
